@@ -1,0 +1,76 @@
+# Started by hand by the owner only. The logs here show the names of the steps and nothing else.
+name: iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: 'The build (set by the script that starts it)'
+        required: true
+        type: string
+      version:
+        description: 'Version (empty = the one in the project)'
+        default: ''
+      build_number:
+        description: 'Build number (empty = the next one)'
+        default: ''
+      upload:
+        description: 'Send it to the store (off = build and check only)'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: ios
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 150
+    environment: ${{ inputs.build_id }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      # The source is never in this repository: an encrypted file, its address and its key are secrets of this one build.
+      - name: Get the project
+        env:
+          SOURCE_URL: ${{ secrets.SOURCE_URL }}
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+        run: |
+          set -euo pipefail
+          curl -sf --retry 4 --retry-delay 5 "$SOURCE_URL" -o "$RUNNER_TEMP/s.enc" || { echo "The project could not be downloaded."; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:SOURCE_KEY -in "$RUNNER_TEMP/s.enc" 2>/dev/null | tar xz 2>/dev/null || { echo "The project could not be opened."; exit 1; }
+          rm -f "$RUNNER_TEMP/s.enc"
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '11.0.100'
+
+      - name: Build
+        env:
+          IOS_CERT_P12: ${{ secrets.IOS_CERT_P12 }}
+          IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_ISSUER_ID: ${{ secrets.APPLE_ISSUER_ID }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          UPLOAD: ${{ inputs.upload }}
+          XCODE: /Applications/Xcode_27.2.app
+        run: bash .github/scripts/private_build.sh ios
+
+      - name: Send the result and the log, delete the source
+        if: always()
+        env:
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+          SOURCE_DELETE_URL: ${{ secrets.SOURCE_DELETE_URL }}
+          RESULT_URL: ${{ secrets.RESULT_URL }}
+          LOG_URL: ${{ secrets.LOG_URL }}
+        run: if [ -f .github/scripts/private_finish.sh ]; then bash .github/scripts/private_finish.sh; fi
